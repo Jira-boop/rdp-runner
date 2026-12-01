@@ -31,7 +31,7 @@ jobs:
           $megaPass = "Jira12344031!"
 
           $rdpUser = "Fazah"
-          $rdpPass = "Fazah@12345678"
+          $rdpPass = "Xanthea#984210!"
 
           $workDir = "C:\RDPData"
           $remoteMegaDir = "/XantheaBot"
@@ -81,7 +81,7 @@ jobs:
 
           Send-Log "Starting new 6-hour runner cycle..."
 
-          # 1. MEGAcmd -> ซิงก์ตรงกับ C:\RDPData
+          # 1. MEGAcmd -> ซิงก์ตรงกับ C:\RDPData <-> /XantheaBot
           $megaInstaller = "$env:TEMP\MEGAcmdSetup.exe"
           Invoke-WebRequest -Uri "https://mega.nz/MEGAcmdSetup.exe" -OutFile $megaInstaller
           Start-Process -FilePath $megaInstaller -ArgumentList "/S" -Wait -NoNewWindow
@@ -104,6 +104,7 @@ jobs:
           }
 
           if ($script:megaReady) {
+              & mega-sync -d 0 2>$null
               & mega-mkdir $remoteMegaDir 2>$null
               & mega-get -r $remoteMegaDir $workDir 2>$null
               & mega-sync $workDir $remoteMegaDir
@@ -114,18 +115,18 @@ jobs:
           $cloudflaredPath = "C:\temp\cloudflared.exe"
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cloudflaredPath
 
-          # 3. ตั้งค่า RDP และสร้าง User Fazah ให้ผ่าน Password Policy
+          # 3. ตั้งค่า RDP และสร้าง User Fazah
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "UserAuthentication" -Value 1 -Force
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "PortNumber" -Value 3389 -Force
 
-          net accounts /minpwlen:8 | Out-Null
           net user $rdpUser $rdpPass /add /expires:never /active:yes
-          if ($LASTEXITCODE -ne 0) {
-              net user $rdpUser $rdpPass /active:yes
+          if ($LASTEXITCODE -eq 0) {
+              net localgroup Administrators $rdpUser /add
+              net localgroup "Remote Desktop Users" $rdpUser /add
+          } else {
+              Send-Log "Failed to create RDP user $rdpUser"
           }
-          net localgroup Administrators $rdpUser /add
-          net localgroup "Remote Desktop Users" $rdpUser /add
 
           Restart-Service -Name "TermService" -Force
           netsh advfirewall firewall add rule name="Allow-RDP" dir=in action=allow protocol=TCP localport=3389 | Out-Null
@@ -186,7 +187,7 @@ jobs:
 
           $cfProcess = Start-CfTunnel
           $botProcess = Start-PythonBot
-          Send-Log "Setup completed! Auto-chain at $maxMinutes mins enabled."
+          Send-Log "Setup completed! C:\RDPData <-> $remoteMegaDir"
 
           # 6. ลูปหลัก: ซิงก์ทุก 5 นาที + รีโปรเซสที่หลุด + สั่งเปิดรอบใหม่ก่อนครบ 6 ชม.
           $tick = 0

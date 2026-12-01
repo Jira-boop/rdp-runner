@@ -36,6 +36,8 @@ jobs:
 
           $botDir = "C:\RDPData\"
           $botScript = "$botDir\bot.py"
+          $botOut = "C:\temp\bot_out.log"
+          $botErr = "C:\temp\bot_err.log"
 
           New-Item -ItemType Directory -Path $workDir, $botDir, "C:\temp" -Force | Out-Null
 

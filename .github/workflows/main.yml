@@ -1,0 +1,211 @@
+name: Windows RDP Cloudflare with Mega Backup
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    steps:
+      - name: รัน RDP, Cloudflare Tunnel, Python Bot และซิงก์ MEGA กับ C:\RDPData
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GH_WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          $jobStart = Get-Date
+          $maxMinutes = 350  # สั่งซิงก์และเปิดรอบใหม่ที่ 5 ชม. 50 นาที (ก่อนครบ 6 ชม.)
+
+          $logWebhook = "https://discord.com/api/webhooks/1563607634639061022/KS00fAaB5ufv4xlAulXPwPOljKxPr8HGkjjWfp5vo5cRMlhEW14m8Sp36VzuY8RC-ubR"
+          $infoWebhook = "https://discord.com/api/webhooks/1564191578665517076/P8HQRpjZcbmT9waXe2Vz8Mvbw3KJQfopqq1UcYjt97y5Ovnneipk7zvvS7Ts_tzFIHdg"
+
+          $megaEmail = "jirawatkaewninta@gmail.com"
+          $megaPass = "Jira12344031!"
+
+          $workDir = "C:\RDPData"
+          $remoteMegaDir = "/XantheaBot"
+          $backupZip = "C:\temp\BackupData.zip"
+
+          $botDir = "C:\RDPData\"
+          $botScript = "$botDir\bot.py"
+
+          New-Item -ItemType Directory -Path $workDir, $botDir, "C:\temp" -Force | Out-Null
+
+          function Send-Log([string]$msg) {
+              if ($logWebhook) {
+                  try {
+                      Invoke-RestMethod -Uri $logWebhook -Method Post -ContentType 'application/json' -Body (@{ content = $msg } | ConvertTo-Json) | Out-Null
+                  } catch {}
+              }
+          }
+
+          function Sync-RdpData {
+              if ((Get-ChildItem -Path $workDir -Force -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) {
+                  Compress-Archive -Path "$workDir\*" -DestinationPath $backupZip -Force -ErrorAction SilentlyContinue
+              }
+              if ($script:megaReady) {
+                  & mega-sync $workDir $remoteMegaDir 2>$null
+              }
+          }
+
+          function Trigger-NextRun {
+              if (-not $env:GH_TOKEN -or -not $env:GH_REPO) { return }
+              # ดึงชื่อไฟล์ workflow เช่น main.yml จาก github.workflow_ref
+              $wfFile = ($env:GH_WORKFLOW -split '@' | Select-Object -First 1) -split '/' | Select-Object -Last 1
+              if (-not $wfFile) { return }
+
+              $uri = "https://api.github.com/repos/$($env:GH_REPO)/actions/workflows/$wfFile/dispatches"
+              $headers = @{
+                  Authorization = "Bearer $($env:GH_TOKEN)"
+                  Accept        = "application/vnd.github+json"
+              }
+              try {
+                  Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -Body (@{ ref = "main" } | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+                  Send-Log "Triggered next 6-hour runner cycle ($wfFile)!"
+              } catch {
+                  Send-Log "Failed to trigger next run: $($_.Exception.Message)"
+              }
+          }
+
+          Send-Log "Starting new 6-hour runner cycle..."
+
+          # 1. MEGAcmd -> ซิงก์ตรงกับ C:\RDPData
+          $megaInstaller = "$env:TEMP\MEGAcmdSetup.exe"
+          Invoke-WebRequest -Uri "https://mega.nz/MEGAcmdSetup.exe" -OutFile $megaInstaller
+          Start-Process -FilePath $megaInstaller -ArgumentList "/S" -Wait -NoNewWindow
+
+          foreach ($dir in @("$env:LOCALAPPDATA\MEGAcmd", "C:\Program Files\MEGAcmd")) {
+              if (Test-Path $dir) {
+                  $env:Path += ";$dir"
+                  [Environment]::SetEnvironmentVariable("Path", ([Environment]::GetEnvironmentVariable("Path", "Machine") + ";$dir"), "Machine")
+                  break
+              }
+          }
+
+          Start-Process -FilePath "MEGAcmdServer.exe" -WindowStyle Hidden
+          $script:megaReady = $false
+          for ($i = 0; $i -lt 15; $i++) {
+              Start-Sleep -Seconds 2
+              & mega-login $megaEmail $megaPass 2>$null
+              & mega-whoami 2>$null
+              if ($LASTEXITCODE -eq 0) { $script:megaReady = $true; break }
+          }
+
+          if ($script:megaReady) {
+              & mega-mkdir $remoteMegaDir 2>$null
+              & mega-get -r $remoteMegaDir $workDir 2>$null
+              & mega-sync $workDir $remoteMegaDir
+              Send-Log "MEGA synced: $workDir <-> $remoteMegaDir"
+          }
+
+          # 2. ดาวน์โหลด cloudflared สำหรับต่อ RDP พอร์ต 3389
+          $cloudflaredPath = "C:\temp\cloudflared.exe"
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cloudflaredPath
+
+          # 3. ตั้งค่า RDP (Fazah / Fazah@123)
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "UserAuthentication" -Value 1 -Force
+          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "PortNumber" -Value 3389 -Force
+
+          net user Fazah "Fazah@123" /add /expires:never /active:yes
+          net localgroup Administrators Fazah /add
+          net localgroup "Remote Desktop Users" Fazah /add
+          Restart-Service -Name "TermService" -Force
+          netsh advfirewall firewall add rule name="Allow-RDP" dir=in action=allow protocol=TCP localport=3389 | Out-Null
+
+          # 4. กู้คืนไฟล์สำรองเข้า C:\RDPData
+          if (Test-Path $backupZip) {
+              Expand-Archive -Path $backupZip -DestinationPath $workDir -Force
+              if ($script:megaReady) { & mega-sync $workDir $remoteMegaDir 2>$null }
+          }
+
+          # 5. เริ่ม Cloudflare Quick Tunnel และ Python Bot
+          $cfOut = "C:\temp\cf_out.log"
+          $cfErr = "C:\temp\cf_err.log"
+
+          function Start-CfTunnel {
+              Remove-Item $cfOut, $cfErr -Force -ErrorAction SilentlyContinue
+              $proc = Start-Process -FilePath $cloudflaredPath `
+                  -ArgumentList "tunnel --no-autoupdate --url tcp://localhost:3389" `
+                  -RedirectStandardOutput $cfOut `
+                  -RedirectStandardError $cfErr `
+                  -PassThru `
+                  -NoNewWindow
+
+              $url = $null
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              while ($sw.ElapsedMilliseconds -lt 25000 -and -not $proc.HasExited) {
+                  $raw = @($cfOut, $cfErr) | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ -Raw -ErrorAction SilentlyContinue }
+                  $m = [regex]::Match(($raw -join "`n"), "https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+                  if ($m.Success) { $url = $m.Value; break }
+                  Start-Sleep -Milliseconds 300
+              }
+
+              Write-Host "Quick Tunnel: $url | User: Fazah | Pass: Fazah@123"
+              if ($infoWebhook) {
+                  try {
+                      $text = if ($url) { "RDP Ready: $url`nUser: Fazah`nPass: Fazah@123" } else { "RDP Ready (Check logs for URL)`nUser: Fazah`nPass: Fazah@123" }
+                      Invoke-RestMethod -Uri $infoWebhook -Method Post -ContentType 'application/json' -Body (@{ content = $text } | ConvertTo-Json) | Out-Null
+                  } catch {}
+              }
+              return $proc
+          }
+
+          function Start-PythonBot {
+              if (-not (Test-Path $botScript)) { return $null }
+              $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+              if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
+              if (-not $pyCmd) { return $null }
+
+              Remove-Item $botOut, $botErr -Force -ErrorAction SilentlyContinue
+              return Start-Process -FilePath $pyCmd.Source `
+                  -ArgumentList "-u `"$botScript`"" `
+                  -WorkingDirectory $botDir `
+                  -RedirectStandardOutput $botOut `
+                  -RedirectStandardError $botErr `
+                  -PassThru `
+                  -NoNewWindow
+          }
+
+          $cfProcess = Start-CfTunnel
+          $botProcess = Start-PythonBot
+          Send-Log "Setup completed! Auto-chain at $maxMinutes mins enabled."
+
+          # 6. ลูปหลัก: ซิงก์ทุก 5 นาที + รีโปรเซสที่หลุด + สั่งเปิดรอบใหม่ก่อนครบ 6 ชม.
+          $tick = 0
+          while ($true) {
+              $tick++
+              $elapsed = ((Get-Date) - $jobStart).TotalMinutes
+
+              # ถ้าใกล้ครบ 6 ชม. (350 นาที) ให้ซิงก์รอบสุดท้าย แล้วยิงเปิดเครื่องใหม่ทันที
+              if ($elapsed -ge $maxMinutes) {
+                  Send-Log "Reached $maxMinutes mins. Final sync & starting next runner..."
+                  if ($botProcess -and -not $botProcess.HasExited) { Stop-Process -Id $botProcess.Id -Force -ErrorAction SilentlyContinue }
+                  Sync-RdpData
+                  Start-Sleep -Seconds 5
+                  Trigger-NextRun
+                  break
+              }
+
+              if (-not $cfProcess -or $cfProcess.HasExited) {
+                  Sync-RdpData
+                  $cfProcess = Start-CfTunnel
+              } elseif ($tick % 10 -eq 0) {
+                  Sync-RdpData
+                  Send-Log "Synced C:\RDPData <-> /MEGA ($([math]::Round($elapsed))m)"
+              }
+
+              if ((Test-Path $botScript) -and (-not $botProcess -or $botProcess.HasExited)) {
+                  $botProcess = Start-PythonBot
+              }
+
+              Start-Sleep -Seconds 30
+          }

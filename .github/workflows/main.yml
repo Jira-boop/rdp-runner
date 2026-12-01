@@ -1,4 +1,4 @@
-name: Windows RDP Cloudflare with Mega Backup
+name: 14
 
 on:
   workflow_dispatch: {}
@@ -22,7 +22,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $jobStart = Get-Date
-          $maxMinutes = 350  # สั่งซิงก์และเปิดรอบใหม่ที่ 5 ชม. 50 นาที (ก่อนครบ 6 ชม.)
+          $maxMinutes = 350
 
           $logWebhook = "https://discord.com/api/webhooks/1563607634639061022/KS00fAaB5ufv4xlAulXPwPOljKxPr8HGkjjWfp5vo5cRMlhEW14m8Sp36VzuY8RC-ubR"
           $infoWebhook = "https://discord.com/api/webhooks/1564191578665517076/P8HQRpjZcbmT9waXe2Vz8Mvbw3KJQfopqq1UcYjt97y5Ovnneipk7zvvS7Ts_tzFIHdg"
@@ -30,11 +30,14 @@ jobs:
           $megaEmail = "jirawatkaewninta@gmail.com"
           $megaPass = "Jira12344031!"
 
+          $rdpUser = "Fazah"
+          $rdpPass = "Fazah@12345678"
+
           $workDir = "C:\RDPData"
           $remoteMegaDir = "/XantheaBot"
           $backupZip = "C:\temp\BackupData.zip"
 
-          $botDir = "C:\RDPData\"
+          $botDir = "C:\RDPData\a\python"
           $botScript = "$botDir\bot.py"
           $botOut = "C:\temp\bot_out.log"
           $botErr = "C:\temp\bot_err.log"
@@ -60,7 +63,6 @@ jobs:
 
           function Trigger-NextRun {
               if (-not $env:GH_TOKEN -or -not $env:GH_REPO) { return }
-              # ดึงชื่อไฟล์ workflow เช่น main.yml จาก github.workflow_ref
               $wfFile = ($env:GH_WORKFLOW -split '@' | Select-Object -First 1) -split '/' | Select-Object -Last 1
               if (-not $wfFile) { return }
 
@@ -112,14 +114,19 @@ jobs:
           $cloudflaredPath = "C:\temp\cloudflared.exe"
           Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cloudflaredPath
 
-          # 3. ตั้งค่า RDP (Fazah / Fazah@123)
+          # 3. ตั้งค่า RDP และสร้าง User Fazah ให้ผ่าน Password Policy
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "UserAuthentication" -Value 1 -Force
           Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name "PortNumber" -Value 3389 -Force
 
-          net user Fazah "Fazah@123" /add /expires:never /active:yes
-          net localgroup Administrators Fazah /add
-          net localgroup "Remote Desktop Users" Fazah /add
+          net accounts /minpwlen:8 | Out-Null
+          net user $rdpUser $rdpPass /add /expires:never /active:yes
+          if ($LASTEXITCODE -ne 0) {
+              net user $rdpUser $rdpPass /active:yes
+          }
+          net localgroup Administrators $rdpUser /add
+          net localgroup "Remote Desktop Users" $rdpUser /add
+
           Restart-Service -Name "TermService" -Force
           netsh advfirewall firewall add rule name="Allow-RDP" dir=in action=allow protocol=TCP localport=3389 | Out-Null
 
@@ -151,10 +158,10 @@ jobs:
                   Start-Sleep -Milliseconds 300
               }
 
-              Write-Host "Quick Tunnel: $url | User: Fazah | Pass: Fazah@123"
+              Write-Host "Quick Tunnel: $url | User: $rdpUser | Pass: $rdpPass"
               if ($infoWebhook) {
                   try {
-                      $text = if ($url) { "RDP Ready: $url`nUser: Fazah`nPass: Fazah@123" } else { "RDP Ready (Check logs for URL)`nUser: Fazah`nPass: Fazah@123" }
+                      $text = if ($url) { "RDP Ready: $url`nUser: $rdpUser`nPass: $rdpPass" } else { "RDP Ready (Check logs for URL)`nUser: $rdpUser`nPass: $rdpPass" }
                       Invoke-RestMethod -Uri $infoWebhook -Method Post -ContentType 'application/json' -Body (@{ content = $text } | ConvertTo-Json) | Out-Null
                   } catch {}
               }
@@ -187,7 +194,6 @@ jobs:
               $tick++
               $elapsed = ((Get-Date) - $jobStart).TotalMinutes
 
-              # ถ้าใกล้ครบ 6 ชม. (350 นาที) ให้ซิงก์รอบสุดท้าย แล้วยิงเปิดเครื่องใหม่ทันที
               if ($elapsed -ge $maxMinutes) {
                   Send-Log "Reached $maxMinutes mins. Final sync & starting next runner..."
                   if ($botProcess -and -not $botProcess.HasExited) { Stop-Process -Id $botProcess.Id -Force -ErrorAction SilentlyContinue }
@@ -202,7 +208,7 @@ jobs:
                   $cfProcess = Start-CfTunnel
               } elseif ($tick % 10 -eq 0) {
                   Sync-RdpData
-                  Send-Log "Synced C:\RDPData <-> /MEGA ($([math]::Round($elapsed))m)"
+                  Send-Log "Synced C:\RDPData <-> $remoteMegaDir ($([math]::Round($elapsed))m)"
               }
 
               if ((Test-Path $botScript) -and (-not $botProcess -or $botProcess.HasExited)) {

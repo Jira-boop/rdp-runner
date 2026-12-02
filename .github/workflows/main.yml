@@ -31,7 +31,7 @@ jobs:
           $megaPass = "Jira12344031!"
 
           $rdpUser = "Fazah"
-          $rdpPass = "Xanthea#984210!"
+          $rdpPass = "RDPServer2026"
 
           $workDir = "C:\RDPData"
           $remoteMegaDir = "/XantheaBot"

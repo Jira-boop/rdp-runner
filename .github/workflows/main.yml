@@ -41,6 +41,7 @@ jobs:
           $botScript = "$botDir\bot.py"
           $botOut = "C:\temp\bot_out.log"
           $botErr = "C:\temp\bot_err.log"
+          $pipLog = "C:\temp\pip_install.log"
 
           New-Item -ItemType Directory -Path $workDir, $botDir, "C:\temp" -Force | Out-Null
 
@@ -174,6 +175,23 @@ jobs:
               $pyCmd = Get-Command python -ErrorAction SilentlyContinue
               if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
               if (-not $pyCmd) { return $null }
+
+              $reqFile = "$botDir\requirements.txt"
+              if (-not (Test-Path $reqFile)) {
+                  $altReq = "$workDir\requirements.txt"
+                  if (Test-Path $altReq) { $reqFile = $altReq } else { $reqFile = $null }
+              }
+
+              if ($reqFile) {
+                  Write-Host "Installing dependencies from $reqFile..."
+                  & $pyCmd.Source -m pip install --upgrade pip *> $pipLog
+                  & $pyCmd.Source -m pip install -r $reqFile *>> $pipLog
+                  if ($LASTEXITCODE -ne 0) {
+                      Send-Log "pip install encountered errors (see C:\temp\pip_install.log)"
+                  } else {
+                      Send-Log "Installed dependencies from $reqFile"
+                  }
+              }
 
               Remove-Item $botOut, $botErr -Force -ErrorAction SilentlyContinue
               return Start-Process -FilePath $pyCmd.Source `
